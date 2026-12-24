@@ -2,41 +2,104 @@
   'use strict';
 
   var PLUGIN_NAME = '∑xcLusi√e movie repozitorium';
-  var PLUGIN_VERSION = '1.3.1';
-  var CORS_PROXY = 'https://corsproxy.io/?';
+  var PLUGIN_VERSION = '1.4.0';
   var ALLOW_BROWSER_FALLBACK = false;
 
-  function fetchHtml(targetUrl, referer, onSuccess, onError) {
+  var SOURCES = [
+    {
+      id: 'uakino',
+      title: 'UAKino',
+      origin: 'https://uakino.best',
+      searchUrl: function (q) {
+        return 'https://uakino.best/ua/index.php?do=search&subaction=search&story=' + q;
+      }
+    },
+    {
+      id: 'uaserials',
+      title: 'UASerials',
+      origin: 'https://uaserials.com',
+      searchUrl: function (q) {
+        return 'https://uaserials.com/index.php?do=search&subaction=search&story=' + q;
+      }
+    },
+    {
+      id: 'eneyida',
+      title: 'Eneyida',
+      origin: 'https://eneyida.tv',
+      searchUrl: function (q) {
+        return 'https://eneyida.tv/index.php?do=search&subaction=search&story=' + q;
+      }
+    },
+    {
+      id: 'uafix',
+      title: 'UAFix',
+      origin: 'https://uafix.net',
+      searchUrl: function (q) {
+        return 'https://uafix.net/index.php?do=search&subaction=search&do=search&story=' + q;
+      }
+    }
+  ];
+
+  var PROXIES = [
+    function (u) { return 'https://corsproxy.io/?' + encodeURIComponent(u); },
+    function (u) { return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u); },
+    function (u) { return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u); }
+  ];
+
+  function resolveUrl(url, baseUrl) {
+    if (!url) return '';
+    url = url.trim();
+    if (url.indexOf('//') === 0) return 'https:' + url;
+    if (url.indexOf('http') === 0) return url;
+    try {
+      return new URL(url, baseUrl).toString();
+    } catch (e) {
+      return url;
+    }
+  }
+
+  function fetchHtmlWithFallback(targetUrl, onSuccess, onError, proxyIndex) {
+    proxyIndex = proxyIndex || 0;
+    if (proxyIndex >= PROXIES.length) {
+      onError('Усі проксі не відповіли або заблоковані');
+      return;
+    }
+
     var net = new Lampa.Reguest();
-    var proxiedUrl = CORS_PROXY + encodeURIComponent(targetUrl);
+    var proxiedUrl = PROXIES[proxyIndex](targetUrl);
 
     net.silent(
       proxiedUrl,
       function (data) {
-        if (typeof data === 'string' && data.length > 50) {
+        if (typeof data === 'string' && data.length > 100 && !/Just a moment|cf-browser-verification/i.test(data)) {
           onSuccess(data);
         } else {
-          onError();
+          fetchHtmlWithFallback(targetUrl, onSuccess, onError, proxyIndex + 1);
         }
       },
-      onError,
+      function () {
+        fetchHtmlWithFallback(targetUrl, onSuccess, onError, proxyIndex + 1);
+      },
       false,
       { dataType: 'text' }
     );
   }
 
-  function parseDleCards(html, origin) {
+  function parseCards(html, origin) {
     var results = [];
     var seen = {};
-    var re = /<a[^>]+href=["'](https?:\/\/[^"']+\/\d+-[^"']+\.html)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    var re = /<a[^>]+href=["']([^"']*\/\d+-[^"']+\.html)["'][^>]*>([\s\S]*?)<\/a>/gi;
     var match;
 
     while ((match = re.exec(html)) !== null) {
-      var href = match[1];
-      if (seen[href]) continue;
+      var href = resolveUrl(match[1], origin);
+      if (!href || seen[href]) continue;
 
       var title = match[2]
         .replace(/<[^>]*>/g, ' ')
+        .replace(/&quot;/g, '"')
+        .replace(/&#039;/g, "'")
+        .replace(/&amp;/g, '&')
         .replace(/\s+/g, ' ')
         .trim();
 
@@ -45,183 +108,244 @@
       seen[href] = true;
       results.push({
         title: title,
-        url: href.indexOf('http') === 0 ? href : origin + href
+        url: href,
+        origin: origin
       });
 
-      if (results.length >= 15) break;
+      if (results.length >= 20) break;
     }
 
     return results;
   }
 
-  function extractStreams(html, baseUrl) {
-    var streams = [];
+  function extractSubtitles(html, baseUrl) {
+    var subs = [];
     var seen = {};
 
-    function addStream(url, title) {
-      if (!url || seen[url]) return;
-      if (url.indexOf('//') === 0) url = 'https:' + url;
-      if (url.indexOf('http') !== 0 && baseUrl) {
-        try {
-          url = new URL(url, baseUrl).toString();
-        } catch (e) {
-          return;
-        }
-      }
-      seen[url] = true;
-      streams.push({ url: url, title: title });
+    function addSub(url, label) {
+      var full = resolveUrl(url, baseUrl);
+      if (!full || seen[full]) return;
+      seen[full] = true;
+      subs.push({
+        label: label || 'Субтитри',
+        url: full
+      });
     }
 
-    // 1. Прямі плейлисти / відеофайли в HTML
+    var trackRe = /<track[^>]+src=["']([^"']+)["'][^>]*>/gi;
+    var m;
+    while ((m = trackRe.exec(html)) !== null) {
+      var tag = m[0];
+      var langMatch = tag.match(/(?:label|srclang)=["']([^"']+)["']/i);
+      addSub(m[1], langMatch ? 'Субтитри: ' + langMatch[1] : 'Субтитри');
+    }
+
+    var subUrlRe = /(https?:\/\/[^\s"'<>]+?\.(?:vtt|srt)(?:\?[^\s"'<>]*)?)/gi;
+    while ((m = subUrlRe.exec(html)) !== null) {
+      addSub(m[1], 'Субтитри (.vtt/.srt)');
+    }
+
+    return subs;
+  }
+
+  function extractAudioVariants(html, baseUrl) {
+    var variants = [];
+    var seen = {};
+
+    function addVariant(name, url) {
+      var cleanName = (name || 'Озвучка').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      var fullUrl = url ? resolveUrl(url, baseUrl) : '';
+      var key = cleanName + '|' + fullUrl;
+      if (seen[key]) return;
+      seen[key] = true;
+      variants.push({
+        title: cleanName,
+        url: fullUrl
+      });
+    }
+
+    // 1. Прямі потоки m3u8/mp4 з можливими підписами
     var mediaRe = /(https?:\/\/[^\s"'<>]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?)/gi;
     var m;
+    var idx = 1;
     while ((m = mediaRe.exec(html)) !== null) {
-      addStream(m[1], 'Прямий потік');
+      addVariant('Потік #' + idx++, m[1]);
     }
 
-    // 2. Плеєри в iframe
-    var iframeRe = /<iframe[^>]+src=["']([^"']+)["']/gi;
+    // 2. Перемикачі озвучок / доріжок у розмітці
+    var voiceRe = /<(?:li|button|a|div)[^>]+(?:data-voice|data-translation|data-dub|data-audio|data-lang)=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:li|button|a|div)>/gi;
+    while ((m = voiceRe.exec(html)) !== null) {
+      var label = (m[2] || m[1]).trim();
+      var dataSrc = m[0].match(/data-(?:src|url|file|link)=["']([^"']+)["']/i);
+      addVariant('Аудіо: ' + label, dataSrc ? dataSrc[1] : '');
+    }
+
+    // 3. Iframe плеєри (ashdi, tortuga, zetvideo тощо)
+    var iframeRe = /<iframe[^>]+src=["']([^"']+)["'][^>]*>/gi;
+    var iIdx = 1;
     while ((m = iframeRe.exec(html)) !== null) {
       var src = m[1];
       if (/ashdi|tortuga|zetvideo|embed|player|hdvb|kodik|moonwalk|video/i.test(src)) {
-        addStream(src, 'Iframe плеєр');
+        addVariant('Плеєр (iframe) #' + iIdx++, src);
       }
     }
 
-    return streams;
+    return variants;
   }
 
-  function playInLampa(title, streamUrl) {
-    if (/\.(m3u8|mp4)(\?|$)/i.test(streamUrl)) {
-      Lampa.Player.play({
-        title: title,
-        url: streamUrl
-      });
-      Lampa.Player.playlist([
+  function startLampaPlayer(title, streamUrl, audioLabel, subtitleItem) {
+    var playlistItem = {
+      title: audioLabel ? title + ' — ' + audioLabel : title,
+      url: streamUrl
+    };
+
+    if (subtitleItem && subtitleItem.url) {
+      playlistItem.subtitles = [
         {
-          title: title,
-          url: streamUrl
+          label: subtitleItem.label || 'Субтитри',
+          url: subtitleItem.url
         }
-      ]);
-      return true;
+      ];
     }
-    return false;
+
+    Lampa.Player.play(playlistItem);
+    Lampa.Player.playlist([playlistItem]);
   }
 
-  function openPageInPlayer(movieTitle, item) {
-    Lampa.Noty.show('Шукаю відеопотік для Lampa...');
+  function chooseSubtitleAndPlay(title, variant, subtitles) {
+    var isDirect = /\.(m3u8|mp4)(\?|$)/i.test(variant.url);
 
-    fetchHtml(
-      item.url,
-      item.origin,
-      function (html) {
-        var streams = extractStreams(html, item.url);
-        var direct = null;
-
-        for (var i = 0; i < streams.length; i++) {
-          if (/\.(m3u8|mp4)(\?|$)/i.test(streams[i].url)) {
-            direct = streams[i];
-            break;
-          }
-        }
-
-        if (direct && playInLampa(item.title || movieTitle, direct.url)) {
-          return;
-        }
-
-        if (streams.length) {
-          Lampa.Select.show({
-            title: 'Знайдені плеєри',
-            items: streams.map(function (s, idx) {
-              return {
-                title: s.title + ' #' + (idx + 1),
-                subtitle: s.url,
-                url: s.url
-              };
-            }),
-            onSelect: function (picked) {
-              if (!playInLampa(item.title || movieTitle, picked.url)) {
-                Lampa.Noty.show('Цей iframe не запускається напряму в плеєрі Lampa');
-                if (ALLOW_BROWSER_FALLBACK) {
-                  window.open(picked.url, '_blank');
-                }
-              }
-            },
-            onBack: function () {
-              Lampa.Controller.toggle('full_start');
-            }
-          });
-          return;
-        }
-
-        Lampa.Noty.show('Не вдалося дістати потік для плеєра Lampa');
-      },
-      function () {
-        Lampa.Noty.show('Помилка завантаження сторінки через проксі');
+    if (!isDirect) {
+      Lampa.Noty.show('Цей варіант — iframe/сторінка, потрібен проксі-екстрактор для потоку');
+      if (ALLOW_BROWSER_FALLBACK && variant.url) {
+        window.open(variant.url, '_blank');
       }
+      return;
+    }
+
+    if (!subtitles.length) {
+      startLampaPlayer(title, variant.url, variant.title, null);
+      return;
+    }
+
+    var items = [{ title: 'Без субтитрів', url: '' }].concat(
+      subtitles.map(function (s) {
+        return { title: s.label, subtitle: s.url, url: s.url };
+      })
     );
+
+    Lampa.Select.show({
+      title: 'Вибір субтитрів',
+      items: items,
+      onSelect: function (pickedSub) {
+        startLampaPlayer(title, variant.url, variant.title, pickedSub.url ? pickedSub : null);
+      },
+      onBack: function () {
+        Lampa.Controller.toggle('full_start');
+      }
+    });
   }
 
-  function searchSite(movieTitle, siteName, searchUrl, origin, query) {
-    Lampa.Noty.show('Пошук на ' + siteName + '...');
+  function openItemVariants(movieTitle, item) {
+    Lampa.Noty.show('Завантажую озвучки та субтитри...');
 
-    fetchHtml(
-      searchUrl,
-      origin,
+    fetchHtmlWithFallback(
+      item.url,
       function (html) {
-        var items = parseDleCards(html, origin);
+        var variants = extractAudioVariants(html, item.url);
+        var subtitles = extractSubtitles(html, item.url);
 
-        if (!items.length) {
-          Lampa.Noty.show(siteName + ': нічого не знайдено');
+        var playable = variants.filter(function (v) {
+          return /\.(m3u8|mp4)(\?|$)/i.test(v.url);
+        });
+
+        if (playable.length === 1 && !variants.some(function (v) { return /Аудіо:/i.test(v.title); })) {
+          chooseSubtitleAndPlay(item.title || movieTitle, playable[0], subtitles);
+          return;
+        }
+
+        if (!variants.length) {
+          Lampa.Noty.show('Потоків або озвучок не знайдено (плеєр захищено)');
           return;
         }
 
         Lampa.Select.show({
-          title: siteName + ' — ' + query,
-          items: items.map(function (i) {
+          title: 'Озвучка / Джерело (' + (subtitles.length ? 'субтитри: ' + subtitles.length : 'без субтитрів') + ')',
+          items: variants.map(function (v) {
             return {
-              title: i.title,
-              subtitle: i.url,
-              url: i.url,
-              origin: origin
+              title: v.title,
+              subtitle: v.url || 'Потрібен вибір/екстрактор потоку',
+              variant: v
             };
           }),
           onSelect: function (picked) {
-            openPageInPlayer(movieTitle, picked);
+            if (!picked.variant.url) {
+              Lampa.Noty.show('Для цієї озвучки не знайдено прямого посилання');
+              return;
+            }
+            chooseSubtitleAndPlay(item.title || movieTitle, picked.variant, subtitles);
           },
           onBack: function () {
             Lampa.Controller.toggle('full_start');
           }
         });
       },
-      function () {
-        Lampa.Noty.show('Помилка запиту до ' + siteName);
+      function (errMsg) {
+        Lampa.Noty.show(errMsg || 'Помилка завантаження картки');
+      }
+    );
+  }
+
+  function searchSource(movieTitle, source, query) {
+    var url = source.searchUrl(encodeURIComponent(query));
+    Lampa.Noty.show('Пошук у ' + source.title + '...');
+
+    fetchHtmlWithFallback(
+      url,
+      function (html) {
+        var items = parseCards(html, source.origin);
+        if (!items.length) {
+          Lampa.Noty.show(source.title + ': нічого не знайдено');
+          return;
+        }
+
+        Lampa.Select.show({
+          title: source.title + ' — ' + query,
+          items: items.map(function (i) {
+            return {
+              title: i.title,
+              subtitle: i.url,
+              item: i
+            };
+          }),
+          onSelect: function (picked) {
+            openItemVariants(movieTitle, picked.item);
+          },
+          onBack: function () {
+            Lampa.Controller.toggle('full_start');
+          }
+        });
+      },
+      function (errMsg) {
+        Lampa.Noty.show(source.title + ': ' + (errMsg || 'помилка запиту'));
       }
     );
   }
 
   function openMenu(movie) {
     var query = movie.title || movie.name || movie.original_title || movie.original_name || '';
-    var q = encodeURIComponent(query);
 
     Lampa.Select.show({
       title: PLUGIN_NAME + ' — ' + query,
-      items: [
-        {
-          title: 'UAKino (плеєр Lampa)',
-          subtitle: 'Пошук і спроба запуску потоку',
-          origin: 'https://uakino.me',
-          url: 'https://uakino.me/index.php?do=search&subaction=search&story=' + q
-        },
-        {
-          title: 'Eneyida (плеєр Lampa)',
-          subtitle: 'Пошук і спроба запуску потоку',
-          origin: 'https://eneyida.tv',
-          url: 'https://eneyida.tv/index.php?do=search&subaction=search&story=' + q
-        }
-      ],
-      onSelect: function (item) {
-        searchSite(query, item.title.replace(' (плеєр Lampa)', ''), item.url, item.origin, query);
+      items: SOURCES.map(function (s) {
+        return {
+          title: s.title,
+          subtitle: s.origin,
+          source: s
+        };
+      }),
+      onSelect: function (picked) {
+        searchSource(query, picked.source, query);
       },
       onBack: function () {
         Lampa.Controller.toggle('full_start');
@@ -238,7 +362,7 @@
         type: 'video',
         version: PLUGIN_VERSION,
         name: PLUGIN_NAME,
-        description: 'Парсер UA-джерел для плеєра Lampa',
+        description: 'UAKino, UASerials, Eneyida, UAFix для Lampa',
         component: 'exclusive_ua_gh'
       });
     }
