@@ -2,10 +2,11 @@
   'use strict';
 
   var PLUGIN_NAME = '∑xcLusi√e movie repozitorium';
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.3.1';
   var CORS_PROXY = 'https://corsproxy.io/?';
+  var ALLOW_BROWSER_FALLBACK = false;
 
-  function fetchHtml(targetUrl, onSuccess, onError) {
+  function fetchHtml(targetUrl, referer, onSuccess, onError) {
     var net = new Lampa.Reguest();
     var proxiedUrl = CORS_PROXY + encodeURIComponent(targetUrl);
 
@@ -53,19 +54,120 @@
     return results;
   }
 
-  function openExternal(url) {
-    if (typeof Lampa.Platform !== 'undefined' && Lampa.Platform.is('android')) {
-      window.open(url, '_system');
-    } else {
-      window.open(url, '_blank');
+  function extractStreams(html, baseUrl) {
+    var streams = [];
+    var seen = {};
+
+    function addStream(url, title) {
+      if (!url || seen[url]) return;
+      if (url.indexOf('//') === 0) url = 'https:' + url;
+      if (url.indexOf('http') !== 0 && baseUrl) {
+        try {
+          url = new URL(url, baseUrl).toString();
+        } catch (e) {
+          return;
+        }
+      }
+      seen[url] = true;
+      streams.push({ url: url, title: title });
     }
+
+    // 1. Прямі плейлисти / відеофайли в HTML
+    var mediaRe = /(https?:\/\/[^\s"'<>]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?)/gi;
+    var m;
+    while ((m = mediaRe.exec(html)) !== null) {
+      addStream(m[1], 'Прямий потік');
+    }
+
+    // 2. Плеєри в iframe
+    var iframeRe = /<iframe[^>]+src=["']([^"']+)["']/gi;
+    while ((m = iframeRe.exec(html)) !== null) {
+      var src = m[1];
+      if (/ashdi|tortuga|zetvideo|embed|player|hdvb|kodik|moonwalk|video/i.test(src)) {
+        addStream(src, 'Iframe плеєр');
+      }
+    }
+
+    return streams;
   }
 
-  function searchSite(siteName, searchUrl, origin, query) {
+  function playInLampa(title, streamUrl) {
+    if (/\.(m3u8|mp4)(\?|$)/i.test(streamUrl)) {
+      Lampa.Player.play({
+        title: title,
+        url: streamUrl
+      });
+      Lampa.Player.playlist([
+        {
+          title: title,
+          url: streamUrl
+        }
+      ]);
+      return true;
+    }
+    return false;
+  }
+
+  function openPageInPlayer(movieTitle, item) {
+    Lampa.Noty.show('Шукаю відеопотік для Lampa...');
+
+    fetchHtml(
+      item.url,
+      item.origin,
+      function (html) {
+        var streams = extractStreams(html, item.url);
+        var direct = null;
+
+        for (var i = 0; i < streams.length; i++) {
+          if (/\.(m3u8|mp4)(\?|$)/i.test(streams[i].url)) {
+            direct = streams[i];
+            break;
+          }
+        }
+
+        if (direct && playInLampa(item.title || movieTitle, direct.url)) {
+          return;
+        }
+
+        if (streams.length) {
+          Lampa.Select.show({
+            title: 'Знайдені плеєри',
+            items: streams.map(function (s, idx) {
+              return {
+                title: s.title + ' #' + (idx + 1),
+                subtitle: s.url,
+                url: s.url
+              };
+            }),
+            onSelect: function (picked) {
+              if (!playInLampa(item.title || movieTitle, picked.url)) {
+                Lampa.Noty.show('Цей iframe не запускається напряму в плеєрі Lampa');
+                if (ALLOW_BROWSER_FALLBACK) {
+                  window.open(picked.url, '_blank');
+                }
+              }
+            },
+            onBack: function () {
+              Lampa.Controller.toggle('full_start');
+            }
+          });
+          return;
+        }
+
+        Lampa.Noty.show('Не вдалося дістати потік для плеєра Lampa');
+      },
+      function () {
+        Lampa.Noty.show('Помилка завантаження сторінки через проксі');
+      }
+    );
+  }
+
+  function searchSite(movieTitle, siteName, searchUrl, origin, query) {
     Lampa.Noty.show('Пошук на ' + siteName + '...');
 
     fetchHtml(
       searchUrl,
+      origin,
       function (html) {
         var items = parseDleCards(html, origin);
 
@@ -80,11 +182,12 @@
             return {
               title: i.title,
               subtitle: i.url,
-              url: i.url
+              url: i.url,
+              origin: origin
             };
           }),
           onSelect: function (picked) {
-            openExternal(picked.url);
+            openPageInPlayer(movieTitle, picked);
           },
           onBack: function () {
             Lampa.Controller.toggle('full_start');
@@ -92,8 +195,7 @@
         });
       },
       function () {
-        Lampa.Noty.show('Помилка запиту до ' + siteName + ' (спробуй відкрити напряму)');
-        openExternal(searchUrl);
+        Lampa.Noty.show('Помилка запиту до ' + siteName);
       }
     );
   }
@@ -106,38 +208,20 @@
       title: PLUGIN_NAME + ' — ' + query,
       items: [
         {
-          title: 'UAKino (парсер)',
-          subtitle: 'Пошук карток усередині Lampa',
-          action: 'parse',
+          title: 'UAKino (плеєр Lampa)',
+          subtitle: 'Пошук і спроба запуску потоку',
           origin: 'https://uakino.me',
           url: 'https://uakino.me/index.php?do=search&subaction=search&story=' + q
         },
         {
-          title: 'Eneyida (парсер)',
-          subtitle: 'Пошук карток усередині Lampa',
-          action: 'parse',
+          title: 'Eneyida (плеєр Lampa)',
+          subtitle: 'Пошук і спроба запуску потоку',
           origin: 'https://eneyida.tv',
           url: 'https://eneyida.tv/index.php?do=search&subaction=search&story=' + q
-        },
-        {
-          title: 'UAFilms',
-          subtitle: 'Прямий пошук на сайті',
-          action: 'link',
-          url: 'https://uafilms.tv/?s=' + q
-        },
-        {
-          title: 'Unimay',
-          subtitle: 'Аніме (прямий пошук)',
-          action: 'link',
-          url: 'https://unimay.media/?s=' + q
         }
       ],
       onSelect: function (item) {
-        if (item.action === 'parse') {
-          searchSite(item.title.replace(' (парсер)', ''), item.url, item.origin, query);
-        } else {
-          openExternal(item.url);
-        }
+        searchSite(query, item.title.replace(' (плеєр Lampa)', ''), item.url, item.origin, query);
       },
       onBack: function () {
         Lampa.Controller.toggle('full_start');
@@ -154,7 +238,7 @@
         type: 'video',
         version: PLUGIN_VERSION,
         name: PLUGIN_NAME,
-        description: 'Парсер UA-джерел (UAKino, Eneyida, UAFilms, Unimay)',
+        description: 'Парсер UA-джерел для плеєра Lampa',
         component: 'exclusive_ua_gh'
       });
     }
@@ -174,7 +258,7 @@
             '<circle cx="12" cy="12" r="10"></circle>' +
             '<polygon points="10 8 16 12 10 16 10 8" fill="currentColor"></polygon>' +
           '</svg>' +
-          '<span>∑xcLusi√e UA</span>' +
+          '<span>∑xcLusi√e</span>' +
         '</div>'
       );
 
