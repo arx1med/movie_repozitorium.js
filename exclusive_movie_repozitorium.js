@@ -2,46 +2,23 @@
   'use strict';
 
   var PLUGIN_NAME = '∑xcLusi√e';
-  var PLUGIN_FULL_NAME = '∑xcLusi√e movie repozitorium';
-  var PLUGIN_VERSION = '2.2.0';
+  var PLUGIN_FULL_NAME = '∑xcLusi√e — UAKino';
+  var PLUGIN_VERSION = '2.3.0';
 
-  // Впиши сюди URL свого Cloudflare Worker, якщо в браузері (lampa.mx) публічні проксі ріжуть сайти:
-  // Наприклад: 'https://exclusive-proxy.your-name.workers.dev/?url='
+  // Впиши сюди свій Cloudflare Worker з CORS-заголовками, якщо в lampa.mx публічні проксі ріжуть UAKino:
+  // Наприклад: 'https://my-proxy.your-name.workers.dev/?url='
   var CUSTOM_WORKER = '';
 
-  var SOURCES = [
-    {
-      id: 'uakino',
-      title: 'UAKino',
-      origin: 'https://uakino.best',
-      searchPaths: [
-        '/ua/index.php?do=search&subaction=search&story={q}',
-        '/index.php?do=search&subaction=search&story={q}'
-      ],
-      linkRe: /\/(\d+)-[^"']+\.html$/i
-    },
-    {
-      id: 'uaserials',
-      title: 'UASerials',
-      origin: 'https://uaserials.my',
-      searchPaths: ['/index.php?do=search&subaction=search&story={q}'],
-      linkRe: /\/(\d+)-[^"']+\.html$/i
-    },
-    {
-      id: 'eneyida',
-      title: 'Eneyida',
-      origin: 'https://eneyida.tv',
-      searchPaths: ['/index.php?do=search&subaction=search&story={q}'],
-      linkRe: /\/(\d+)-[^"']+\.html$/i
-    },
-    {
-      id: 'uafix',
-      title: 'UAFix',
-      origin: 'https://uafix.net',
-      searchPaths: ['/index.php?do=search&subaction=search&story={q}'],
-      linkRe: /^\/(?!page\/|tags\/|xfsearch\/|user\/|index)[a-z-]+\/[a-z0-9-]+\/$/i
-    }
-  ];
+  var SOURCE = {
+    id: 'uakino',
+    title: 'UAKino',
+    origin: 'https://uakino.best',
+    searchPaths: [
+      '/ua/index.php?do=search&subaction=search&story={q}',
+      '/index.php?do=search&subaction=search&story={q}'
+    ],
+    linkRe: /\/(\d+)-[^"']+\.html$/i
+  };
 
   var PROXY_BUILDERS = [
     function (u) { return { url: 'https://corsproxy.io/?' + encodeURIComponent(u), json: false }; },
@@ -97,10 +74,7 @@
   function requestGet(targetUrl, onSuccess, onError) {
     var queue = [];
     if (CUSTOM_WORKER) {
-      queue.push({
-        url: CUSTOM_WORKER + encodeURIComponent(targetUrl),
-        json: false
-      });
+      queue.push({ url: CUSTOM_WORKER + encodeURIComponent(targetUrl), json: false });
     }
     PROXY_BUILDERS.forEach(function (fn) {
       queue.push(fn(targetUrl));
@@ -108,7 +82,7 @@
 
     function next(i) {
       if (i >= queue.length) {
-        onError('Проксі/сайт заблокував запит (додай CUSTOM_WORKER)');
+        onError('UAKino заблокував запит (додай CUSTOM_WORKER)');
         return;
       }
 
@@ -137,14 +111,14 @@
     next(0);
   }
 
-  function parseCards(html, source) {
+  function parseCards(html) {
     var results = [];
     var seen = {};
     var re = /<a\b[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
     var match;
 
     while ((match = re.exec(html)) !== null) {
-      var href = resolveUrl(match[1], source.origin);
+      var href = resolveUrl(match[1], SOURCE.origin);
       if (!href || seen[href]) continue;
 
       var path = '';
@@ -154,7 +128,7 @@
         continue;
       }
 
-      if (!source.linkRe.test(path)) continue;
+      if (!SOURCE.linkRe.test(path)) continue;
 
       var rawInner = match[2];
       var hMatch = rawInner.match(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/i);
@@ -292,12 +266,12 @@
     return { items: [{ group: 'Фільм', title: 'Дивитись', file: trimmed, subtitle: subtitle }] };
   }
 
-  function extractIframes(html, origin) {
+  function extractIframes(html) {
     var found = [];
     var re = /<iframe\b[^>]+(?:src|data-src)=["']([^"']+)["'][^>]*>/gi;
     var m;
     while ((m = re.exec(html)) !== null) {
-      var src = resolveUrl(m[1], origin);
+      var src = resolveUrl(m[1], SOURCE.origin);
       if (/youtube|youtu\.be|trailer|\.(js|css|png|jpg)/i.test(src)) continue;
       if (found.indexOf(src) < 0) found.push(src);
     }
@@ -360,7 +334,7 @@
   }
 
   function loadIframePlayer(title, iframeUrl) {
-    Lampa.Noty.show('Розбір потоку...');
+    Lampa.Noty.show('Розбір плеєра UAKino...');
     requestGet(
       iframeUrl,
       function (html) {
@@ -378,7 +352,7 @@
   }
 
   function openMoviePage(movieTitle, item) {
-    Lampa.Noty.show('Завантаження плеєрів...');
+    Lampa.Noty.show('Завантаження картки UAKino...');
     requestGet(
       item.url,
       function (html) {
@@ -388,7 +362,7 @@
           return;
         }
 
-        var iframes = extractIframes(html, item.url);
+        var iframes = extractIframes(html);
         if (!iframes.length) {
           Lampa.Noty.show('Плеєри на сторінці не знайдено');
           return;
@@ -400,7 +374,7 @@
         }
 
         Lampa.Select.show({
-          title: 'Вибір плеєра',
+          title: 'Вибір плеєра — UAKino',
           items: iframes.map(function (src, i) {
             var host = 'Плеєр #' + (i + 1);
             try { host = new URL(src).hostname; } catch (e) {}
@@ -420,31 +394,31 @@
     );
   }
 
-  function searchSource(movieTitle, source, query, pathIdx) {
+  function searchUakino(movieTitle, query, pathIdx) {
     pathIdx = pathIdx || 0;
-    if (pathIdx >= source.searchPaths.length) {
-      Lampa.Noty.show(source.title + ': не вдалося завантажити пошук');
+    if (pathIdx >= SOURCE.searchPaths.length) {
+      Lampa.Noty.show('UAKino: не вдалося завантажити пошук');
       return;
     }
 
-    var url = source.origin + source.searchPaths[pathIdx].replace('{q}', encodeURIComponent(query));
-    if (pathIdx === 0) Lampa.Noty.show('Пошук у ' + source.title + '...');
+    var url = SOURCE.origin + SOURCE.searchPaths[pathIdx].replace('{q}', encodeURIComponent(query));
+    if (pathIdx === 0) Lampa.Noty.show('Пошук у UAKino...');
 
     requestGet(
       url,
       function (html) {
-        var items = parseCards(html, source);
-        if (!items.length && pathIdx + 1 < source.searchPaths.length) {
-          searchSource(movieTitle, source, query, pathIdx + 1);
+        var items = parseCards(html);
+        if (!items.length && pathIdx + 1 < SOURCE.searchPaths.length) {
+          searchUakino(movieTitle, query, pathIdx + 1);
           return;
         }
         if (!items.length) {
-          Lampa.Noty.show(source.title + ': нічого не знайдено');
+          Lampa.Noty.show('UAKino: нічого не знайдено');
           return;
         }
 
         Lampa.Select.show({
-          title: source.title + ' — ' + query,
+          title: 'UAKino — ' + query,
           items: items.map(function (i) {
             return { title: i.title, subtitle: i.url, item: i };
           }),
@@ -457,34 +431,24 @@
         });
       },
       function () {
-        searchSource(movieTitle, source, query, pathIdx + 1);
+        searchUakino(movieTitle, query, pathIdx + 1);
       }
     );
   }
 
-  function openMenu(query) {
-    Lampa.Select.show({
-      title: PLUGIN_NAME + (query ? ' — ' + query : ''),
-      items: SOURCES.map(function (s) {
-        return { title: s.title, subtitle: s.origin, source: s };
-      }),
-      onSelect: function (picked) {
-        if (query) {
-          searchSource(query, picked.source, query, 0);
-        } else {
-          Lampa.Input.edit(
-            { title: 'Пошук у ' + picked.source.title, value: '', free: true, nosave: true },
-            function (val) {
-              var q = (val || '').trim();
-              if (q) searchSource(q, picked.source, q, 0);
-            }
-          );
-        }
-      },
-      onBack: function () {
-        Lampa.Controller.toggle('full_start');
+  function openSearchPrompt(initialQuery) {
+    if (initialQuery) {
+      searchUakino(initialQuery, initialQuery, 0);
+      return;
+    }
+
+    Lampa.Input.edit(
+      { title: 'Пошук у UAKino', value: '', free: true, nosave: true },
+      function (val) {
+        var q = (val || '').trim();
+        if (q) searchUakino(q, q, 0);
       }
-    });
+    );
   }
 
   function addLeftMenuButton() {
@@ -494,7 +458,7 @@
         title: PLUGIN_NAME,
         component: 'exclusive_ua_gh',
         onSelect: function () {
-          openMenu('');
+          openSearchPrompt('');
         }
       });
     } catch (e) {}
@@ -509,7 +473,7 @@
         type: 'video',
         version: PLUGIN_VERSION,
         name: PLUGIN_FULL_NAME,
-        description: 'UAKino, UASerials, Eneyida, UAFix для Lampa',
+        description: 'UAKino для Lampa',
         component: 'exclusive_ua_gh'
       });
     }
@@ -537,7 +501,7 @@
 
       btn.on('hover:enter', function () {
         var q = movie.title || movie.name || movie.original_title || movie.original_name || '';
-        openMenu(q);
+        openSearchPrompt(q);
       });
 
       container.append(btn);
