@@ -2,185 +2,138 @@
   'use strict';
 
   var PLUGIN_NAME = '∑xcLusi√e movie repozitorium';
-  var PLUGIN_VERSION = '2.0.0';
+  var PLUGIN_VERSION = '2.1.0';
 
-  // Якщо плануєш запускати в браузері або на Samsung/LG TV, впиши сюди свій Cloudflare Worker,
-  // наприклад: 'https://my-proxy.workers.dev/?url='
+  // Обов'язково для браузера (lampa.mx) / Smart TV, якщо публічні проксі ріжуть сайти:
+  // наприклад: 'https://my-worker.workers.dev/?url='
   var CUSTOM_WORKER = '';
-
-  var BROWSER_UA =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
   var SOURCES = [
     {
       id: 'uakino',
       title: 'UAKino',
       origin: 'https://uakino.best',
+      searchPaths: [
+        '/ua/index.php?do=search&subaction=search&story={q}',
+        '/index.php?do=search&subaction=search&story={q}'
+      ],
       linkRe: /\/(\d+)-[^"']+\.html$/i
     },
     {
       id: 'uaserials',
       title: 'UASerials',
-      origin: 'https://uaserials.my',
+      origin: 'https://uaserials.com',
+      searchPaths: ['/index.php?do=search&subaction=search&story={q}'],
       linkRe: /\/(\d+)-[^"']+\.html$/i
     },
     {
       id: 'eneyida',
       title: 'Eneyida',
       origin: 'https://eneyida.tv',
+      searchPaths: ['/index.php?do=search&subaction=search&story={q}'],
       linkRe: /\/(\d+)-[^"']+\.html$/i
     },
     {
       id: 'uafix',
       title: 'UAFlix',
       origin: 'https://uafix.net',
+      searchPaths: ['/index.php?do=search&subaction=search&story={q}'],
       linkRe: /^\/(?!page\/|tags\/|xfsearch\/|user\/|index)[a-z-]+\/[a-z0-9-]+\/$/i
     }
   ];
 
-  var FALLBACK_PROXIES = [
-    function (u) { return 'https://corsproxy.io/?' + encodeURIComponent(u); },
-    function (u) { return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u); }
+  var PROXY_BUILDERS = [
+    function (u) { return { url: 'https://corsproxy.io/?' + encodeURIComponent(u), json: false }; },
+    function (u) { return { url: 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u), json: false }; },
+    function (u) { return { url: 'https://api.allorigins.win/get?url=' + encodeURIComponent(u), json: true }; },
+    function (u) { return { url: 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u), json: false }; }
   ];
 
   function resolveUrl(url, baseUrl) {
     if (!url) return '';
-    url = String(url).trim().replace(/&/g, '&');
+    url = String(url).trim().replace(/&amp;/g, '&');
     if (url.indexOf('//') === 0) return 'https:' + url;
     if (/^https?:\/\//i.test(url)) return url;
     try {
       return new URL(url, baseUrl).toString();
     } catch (e) {
-      return baseUrl.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
+      return String(baseUrl || '').replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
     }
   }
 
   function decodeEntities(str) {
     return String(str || '')
-      .replace(/"/g, '"')
-      .replace(/'/g, "'")
-      .replace(/'/g, "'")
-      .replace(/&/g, '&')
-      .replace(/«/g, '«')
-      .replace(/»/g, '»')
-      .replace(/ /g, ' ');
+      .replace(/&quot;/g, '"')
+      .replace(/&#039;|&apos;/g, "'")
+      .replace(/&amp;/g, '&')
+      .replace(/&laquo;/g, '«')
+      .replace(/&raquo;/g, '»')
+      .replace(/&nbsp;/g, ' ');
   }
 
   function isBlocked(html) {
-    return typeof html !== 'string' || html.length < 100 || /Just a moment|cf-browser-verification|Attention Required/i.test(html);
+    if (typeof html !== 'string' || html.length < 120) return true;
+    return /Just a moment|cf-browser-verification|Attention Required|ddos-guard|enable javascript/i.test(html);
   }
 
-  // Запит: спочатку native (для Android Lampa), потім Worker (якщо є), потім публічні проксі
-  function requestText(targetUrl, options, onSuccess, onError) {
-    options = options || {};
-    var method = options.method || 'GET';
-    var body = options.body || false;
-    var referer = options.referer || targetUrl.replace(/^(https?:\/\/[^/]+).*$/, '$1/');
-
-    var hasNative = typeof new Lampa.Reguest()['native'] === 'function';
-    var queue = [];
-
-    if (hasNative) queue.push({ type: 'native' });
-    if (CUSTOM_WORKER) queue.push({ type: 'worker' });
-    FALLBACK_PROXIES.forEach(function (fn) {
-      if (method === 'GET') queue.push({ type: 'proxy', fn: fn });
-    });
-    queue.push({ type: 'silent' });
-
-    function tryNext(idx) {
-      if (idx >= queue.length) {
-        onError('Не вдалося завантажити дані (перевір інтернет або додай CUSTOM_WORKER)');
-        return;
-      }
-
-      var step = queue[idx];
-      var net = new Lampa.Reguest();
-      net.timeout(15000);
-
-      var url = targetUrl;
-      var headers = {};
-
-      if (step.type === 'native') {
-        headers = {
-          'User-Agent': BROWSER_UA,
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'uk-UA,uk;q=0.9,en;q=0.8',
-          'Referer': referer
-        };
-        if (method === 'POST') headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
-      } else if (step.type === 'worker') {
-        url = CUSTOM_WORKER + encodeURIComponent(targetUrl) + (referer ? '&referer=' + encodeURIComponent(referer) : '');
-        if (method === 'POST') headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
-      } else if (step.type === 'proxy') {
-        url = step.fn(targetUrl);
-      }
-
-      var ok = function (data) {
-        var text = typeof data === 'string' ? data : '';
-        if (!isBlocked(text)) {
-          onSuccess(text);
-        } else {
-          tryNext(idx + 1);
+  function extractTextFromResponse(data, isJson) {
+    if (!data) return '';
+    if (typeof data === 'string') {
+      if (isJson) {
+        try {
+          var parsed = JSON.parse(data);
+          return parsed && parsed.contents ? String(parsed.contents) : '';
+        } catch (e) {
+          return '';
         }
-      };
-
-      var fail = function () {
-        tryNext(idx + 1);
-      };
-
-      if (step.type === 'native') {
-        net['native'](url, ok, fail, body, { dataType: 'text', headers: headers });
-      } else {
-        net.silent(url, ok, fail, body, { dataType: 'text', headers: headers });
       }
+      return data;
     }
-
-    tryNext(0);
+    if (typeof data === 'object' && data.contents) return String(data.contents);
+    return '';
   }
 
-  // Пошук на DLE-сайті (спочатку POST, потім GET)
-  function searchSource(movieTitle, source, query) {
-    Lampa.Noty.show('Пошук у ' + source.title + '...');
-    var postUrl = source.origin + '/index.php?do=search';
-    var postBody = 'do=search&subaction=search&search_start=0&full_search=0&result_from=1&story=' + encodeURIComponent(query);
-    var getUrl = source.origin + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query);
-
-    function handleHtml(html) {
-      var items = parseCards(html, source);
-      if (!items.length) {
-        Lampa.Noty.show(source.title + ': нічого не знайдено');
-        return;
-      }
-
-      Lampa.Select.show({
-        title: source.title + ' — ' + query,
-        items: items.map(function (i) {
-          return { title: i.title, subtitle: i.url, item: i };
-        }),
-        onSelect: function (picked) {
-          openMoviePage(movieTitle, picked.item, source);
-        },
-        onBack: function () {
-          Lampa.Controller.toggle('full_start');
-        }
+  function requestGet(targetUrl, onSuccess, onError) {
+    var queue = [];
+    if (CUSTOM_WORKER) {
+      queue.push({
+        url: CUSTOM_WORKER + encodeURIComponent(targetUrl),
+        json: false
       });
     }
+    PROXY_BUILDERS.forEach(function (fn) {
+      queue.push(fn(targetUrl));
+    });
 
-    requestText(
-      postUrl,
-      { method: 'POST', body: postBody, referer: source.origin + '/' },
-      handleHtml,
-      function () {
-        requestText(
-          getUrl,
-          { method: 'GET', referer: source.origin + '/' },
-          handleHtml,
-          function (err) {
-            Lampa.Noty.show(source.title + ': ' + err);
-          }
-        );
+    function next(i) {
+      if (i >= queue.length) {
+        onError('Проксі/сайт заблокував запит (додай CUSTOM_WORKER)');
+        return;
       }
-    );
+
+      var step = queue[i];
+      var net = new Lampa.Reguest();
+      net.timeout(12000);
+
+      net.silent(
+        step.url,
+        function (data) {
+          var html = extractTextFromResponse(data, step.json);
+          if (!isBlocked(html)) {
+            onSuccess(html);
+          } else {
+            next(i + 1);
+          }
+        },
+        function () {
+          next(i + 1);
+        },
+        false,
+        { dataType: step.json ? 'json' : 'text' }
+      );
+    }
+
+    next(0);
   }
 
   function parseCards(html, source) {
@@ -219,7 +172,6 @@
     return results;
   }
 
-  // Декодер шифрування Playerjs (#2...)
   function decodePlayerjs(file) {
     if (!/^#2/.test(file)) return null;
     var s = file.slice(2).replace(/\\\//g, '/');
@@ -289,12 +241,15 @@
 
   function parseSubtitles(str) {
     if (!str) return [];
-    return String(str).split(/,(?=\s*\[)/).map(function (part) {
-      var m = part.trim().match(/^\[([^\]]*)\](.+)$/);
-      return m
-        ? { label: m[1], url: resolveUrl(m[2].trim(), 'https://ashdi.vip') }
-        : { label: 'Субтитри', url: resolveUrl(part.trim(), 'https://ashdi.vip') };
-    }).filter(function (s) { return /^https?:/.test(s.url); });
+    return String(str)
+      .split(/,(?=\s*\[)/)
+      .map(function (part) {
+        var m = part.trim().match(/^\[([^\]]*)\](.+)$/);
+        return m
+          ? { label: m[1], url: resolveUrl(m[2].trim(), 'https://ashdi.vip') }
+          : { label: 'Субтитри', url: resolveUrl(part.trim(), 'https://ashdi.vip') };
+      })
+      .filter(function (s) { return /^https?:/.test(s.url); });
   }
 
   function flattenFolders(nodes, path, out) {
@@ -345,105 +300,7 @@
       if (/youtube|youtu\.be|trailer|\.(js|css|png|jpg)/i.test(src)) continue;
       if (found.indexOf(src) < 0) found.push(src);
     }
-
-    var looseRe = /(?:https?:)?\/\/(?:[a-z0-9-]+\.)*(?:ashdi\.vip|tortuga\.[a-z]+|zetvideo\.net|[a-z0-9-]*hdvb[a-z0-9-]*\.[a-z]+)\/[^"'\s<>\\]+/gi;
-    while ((m = looseRe.exec(html)) !== null) {
-      var src2 = resolveUrl(m[0], origin);
-      if (found.indexOf(src2) < 0) found.push(src2);
-    }
     return found;
-  }
-
-  function openMoviePage(movieTitle, item, source) {
-    Lampa.Noty.show('Завантаження плеєрів...');
-
-    requestText(
-      item.url,
-      { referer: source.origin + '/' },
-      function (html) {
-        var iframes = extractIframes(html, source.origin);
-
-        // Спочатку перевіримо, чи немає Playerjs прямо на сторінці
-        var inline = parsePlayerjs(html);
-        if (inline && inline.items.length) {
-          showEpisodesMenu(item.title || movieTitle, inline.items);
-          return;
-        }
-
-        if (!iframes.length) {
-          Lampa.Noty.show('Плеєри на сторінці не знайдено');
-          return;
-        }
-
-        if (iframes.length === 1) {
-          loadIframePlayer(item.title || movieTitle, iframes[0], item.url);
-          return;
-        }
-
-        Lampa.Select.show({
-          title: 'Вибір плеєра',
-          items: iframes.map(function (src, i) {
-            var host = '';
-            try { host = new URL(src).hostname; } catch (e) { host = 'Плеєр #' + (i + 1); }
-            return { title: host, subtitle: src, src: src };
-          }),
-          onSelect: function (picked) {
-            loadIframePlayer(item.title || movieTitle, picked.src, item.url);
-          },
-          onBack: function () {
-            Lampa.Controller.toggle('full_start');
-          }
-        });
-      },
-      function (err) {
-        Lampa.Noty.show(err);
-      }
-    );
-  }
-
-  function loadIframePlayer(title, iframeUrl, referer) {
-    Lampa.Noty.show('Розбір потоку...');
-
-    requestText(
-      iframeUrl,
-      { referer: referer },
-      function (html) {
-        var parsed = parsePlayerjs(html);
-        if (!parsed || !parsed.items.length) {
-          Lampa.Noty.show('Не вдалося знайти відео в плеєрі');
-          return;
-        }
-        showEpisodesMenu(title, parsed.items);
-      },
-      function (err) {
-        Lampa.Noty.show('Помилка плеєра: ' + err);
-      }
-    );
-  }
-
-  function showEpisodesMenu(movieTitle, items) {
-    if (items.length === 1) {
-      playEntry(movieTitle, items[0], items);
-      return;
-    }
-
-    Lampa.Select.show({
-      title: 'Серії / Озвучка',
-      items: items.map(function (ep, idx) {
-        return {
-          title: ep.title,
-          subtitle: ep.group,
-          ep: ep,
-          idx: idx
-        };
-      }),
-      onSelect: function (picked) {
-        playEntry(movieTitle, picked.ep, items, picked.idx);
-      },
-      onBack: function () {
-        Lampa.Controller.toggle('full_start');
-      }
-    });
   }
 
   function buildPlayerObject(movieTitle, ep) {
@@ -463,11 +320,10 @@
     if (keys.length > 1) obj.quality = qualities;
     var subs = parseSubtitles(ep.subtitle);
     if (subs.length) obj.subtitles = subs;
-
     return obj;
   }
 
-  function playEntry(movieTitle, ep, allItems, startIndex) {
+  function playEntry(movieTitle, ep, allItems) {
     var first = buildPlayerObject(movieTitle, ep);
     if (!first) {
       Lampa.Noty.show('Порожнє посилання на потік');
@@ -482,16 +338,19 @@
     if (playlist.length > 1) Lampa.Player.playlist(playlist);
   }
 
-  function openMenu(movie) {
-    var query = movie.title || movie.name || movie.original_title || movie.original_name || '';
+  function showEpisodesMenu(movieTitle, items) {
+    if (items.length === 1) {
+      playEntry(movieTitle, items[0], items);
+      return;
+    }
 
     Lampa.Select.show({
-      title: PLUGIN_NAME + ' — ' + query,
-      items: SOURCES.map(function (s) {
-        return { title: s.title, subtitle: s.origin, source: s };
+      title: 'Серії / Озвучка',
+      items: items.map(function (ep) {
+        return { title: ep.title, subtitle: ep.group, ep: ep };
       }),
       onSelect: function (picked) {
-        searchSource(query, picked.source, query);
+        playEntry(movieTitle, picked.ep, items);
       },
       onBack: function () {
         Lampa.Controller.toggle('full_start');
@@ -499,9 +358,148 @@
     });
   }
 
+  function loadIframePlayer(title, iframeUrl) {
+    Lampa.Noty.show('Розбір потоку...');
+    requestGet(
+      iframeUrl,
+      function (html) {
+        var parsed = parsePlayerjs(html);
+        if (!parsed || !parsed.items.length) {
+          Lampa.Noty.show('Не вдалося знайти відео в плеєрі');
+          return;
+        }
+        showEpisodesMenu(title, parsed.items);
+      },
+      function (err) {
+        Lampa.Noty.show('Плеєр: ' + err);
+      }
+    );
+  }
+
+  function openMoviePage(movieTitle, item) {
+    Lampa.Noty.show('Завантаження плеєрів...');
+    requestGet(
+      item.url,
+      function (html) {
+        var inline = parsePlayerjs(html);
+        if (inline && inline.items.length) {
+          showEpisodesMenu(item.title || movieTitle, inline.items);
+          return;
+        }
+
+        var iframes = extractIframes(html, item.url);
+        if (!iframes.length) {
+          Lampa.Noty.show('Плеєри на сторінці не знайдено');
+          return;
+        }
+
+        if (iframes.length === 1) {
+          loadIframePlayer(item.title || movieTitle, iframes[0]);
+          return;
+        }
+
+        Lampa.Select.show({
+          title: 'Вибір плеєра',
+          items: iframes.map(function (src, i) {
+            var host = 'Плеєр #' + (i + 1);
+            try { host = new URL(src).hostname; } catch (e) {}
+            return { title: host, subtitle: src, src: src };
+          }),
+          onSelect: function (picked) {
+            loadIframePlayer(item.title || movieTitle, picked.src);
+          },
+          onBack: function () {
+            Lampa.Controller.toggle('full_start');
+          }
+        });
+      },
+      function (err) {
+        Lampa.Noty.show('Картка: ' + err);
+      }
+    );
+  }
+
+  function searchSource(movieTitle, source, query, pathIdx) {
+    pathIdx = pathIdx || 0;
+    if (pathIdx >= source.searchPaths.length) {
+      Lampa.Noty.show(source.title + ': не вдалося завантажити пошук');
+      return;
+    }
+
+    var url = source.origin + source.searchPaths[pathIdx].replace('{q}', encodeURIComponent(query));
+    if (pathIdx === 0) Lampa.Noty.show('Пошук у ' + source.title + '...');
+
+    requestGet(
+      url,
+      function (html) {
+        var items = parseCards(html, source);
+        if (!items.length && pathIdx + 1 < source.searchPaths.length) {
+          searchSource(movieTitle, source, query, pathIdx + 1);
+          return;
+        }
+        if (!items.length) {
+          Lampa.Noty.show(source.title + ': нічого не знайдено');
+          return;
+        }
+
+        Lampa.Select.show({
+          title: source.title + ' — ' + query,
+          items: items.map(function (i) {
+            return { title: i.title, subtitle: i.url, item: i };
+          }),
+          onSelect: function (picked) {
+            openMoviePage(movieTitle, picked.item);
+          },
+          onBack: function () {
+            Lampa.Controller.toggle('full_start');
+          }
+        });
+      },
+      function () {
+        searchSource(movieTitle, source, query, pathIdx + 1);
+      }
+    );
+  }
+
+  function openMenu(movie) {
+    var query = movie.title || movie.name || movie.original_title || movie.original_name || '';
+
+    Lampa.Select.show({
+      title: '∑xcLusi√e — ' + query,
+      items: SOURCES.map(function (s) {
+        return { title: s.title, subtitle: s.origin, source: s };
+      }),
+      onSelect: function (picked) {
+        searchSource(query, picked.source, query, 0);
+      },
+      onBack: function () {
+        Lampa.Controller.toggle('full_start');
+      }
+    });
+  }
+
+  function registerSourceInLampa() {
+    // Додаємо пункт у меню джерел/налаштувань, якщо Lampa підтримує кастомні джерела
+    if (Lampa.Api && Lampa.Api.sources) {
+      Lampa.Api.sources.exclusive_ua = {
+        title: '∑xcLusi√e',
+        type: 'video'
+      };
+    }
+
+    if (Lampa.Params && Lampa.Params.values && Lampa.Params.select) {
+      var srcSelect = Lampa.Params.select('source');
+      if (srcSelect && srcSelect.items && !srcSelect.items.exclusive_ua) {
+        srcSelect.items.exclusive_ua = '∑xcLusi√e';
+      }
+    }
+  }
+
   function startPlugin() {
     if (window.exclusive_ua_gh_ready) return;
     window.exclusive_ua_gh_ready = true;
+
+    registerSourceInLampa();
 
     if (Lampa.Manifest && Lampa.Manifest.plugins) {
       Lampa.Manifest.plugins.push({
