@@ -1,11 +1,12 @@
 (function () {
   'use strict';
 
-  var PLUGIN_NAME = '∑xcLusi√e movie repozitorium';
-  var PLUGIN_VERSION = '2.1.0';
+  var PLUGIN_NAME = '∑xcLusi√e';
+  var PLUGIN_FULL_NAME = '∑xcLusi√e movie repozitorium';
+  var PLUGIN_VERSION = '2.2.0';
 
-  // Обов'язково для браузера (lampa.mx) / Smart TV, якщо публічні проксі ріжуть сайти:
-  // наприклад: 'https://my-worker.workers.dev/?url='
+  // Впиши сюди URL свого Cloudflare Worker, якщо в браузері (lampa.mx) публічні проксі ріжуть сайти:
+  // Наприклад: 'https://exclusive-proxy.your-name.workers.dev/?url='
   var CUSTOM_WORKER = '';
 
   var SOURCES = [
@@ -22,7 +23,7 @@
     {
       id: 'uaserials',
       title: 'UASerials',
-      origin: 'https://uaserials.com',
+      origin: 'https://uaserials.my',
       searchPaths: ['/index.php?do=search&subaction=search&story={q}'],
       linkRe: /\/(\d+)-[^"']+\.html$/i
     },
@@ -35,7 +36,7 @@
     },
     {
       id: 'uafix',
-      title: 'UAFlix',
+      title: 'UAFix',
       origin: 'https://uafix.net',
       searchPaths: ['/index.php?do=search&subaction=search&story={q}'],
       linkRe: /^\/(?!page\/|tags\/|xfsearch\/|user\/|index)[a-z-]+\/[a-z0-9-]+\/$/i
@@ -461,16 +462,24 @@
     );
   }
 
-  function openMenu(movie) {
-    var query = movie.title || movie.name || movie.original_title || movie.original_name || '';
-
+  function openMenu(query) {
     Lampa.Select.show({
-      title: '∑xcLusi√e — ' + query,
+      title: PLUGIN_NAME + (query ? ' — ' + query : ''),
       items: SOURCES.map(function (s) {
         return { title: s.title, subtitle: s.origin, source: s };
       }),
       onSelect: function (picked) {
-        searchSource(query, picked.source, query, 0);
+        if (query) {
+          searchSource(query, picked.source, query, 0);
+        } else {
+          Lampa.Input.edit(
+            { title: 'Пошук у ' + picked.source.title, value: '', free: true, nosave: true },
+            function (val) {
+              var q = (val || '').trim();
+              if (q) searchSource(q, picked.source, q, 0);
+            }
+          );
+        }
       },
       onBack: function () {
         Lampa.Controller.toggle('full_start');
@@ -478,38 +487,34 @@
     });
   }
 
-  function registerSourceInLampa() {
-    // Додаємо пункт у меню джерел/налаштувань, якщо Lampa підтримує кастомні джерела
-    if (Lampa.Api && Lampa.Api.sources) {
-      Lampa.Api.sources.exclusive_ua = {
-        title: '∑xcLusi√e',
-        type: 'video'
-      };
-    }
-
-    if (Lampa.Params && Lampa.Params.values && Lampa.Params.select) {
-      var srcSelect = Lampa.Params.select('source');
-      if (srcSelect && srcSelect.items && !srcSelect.items.exclusive_ua) {
-        srcSelect.items.exclusive_ua = '∑xcLusi√e';
-      }
-    }
+  function addLeftMenuButton() {
+    if (!window.Lampa || !Lampa.Menu) return;
+    try {
+      Lampa.Menu.add({
+        title: PLUGIN_NAME,
+        component: 'exclusive_ua_gh',
+        onSelect: function () {
+          openMenu('');
+        }
+      });
+    } catch (e) {}
   }
 
   function startPlugin() {
     if (window.exclusive_ua_gh_ready) return;
     window.exclusive_ua_gh_ready = true;
 
-    registerSourceInLampa();
-
     if (Lampa.Manifest && Lampa.Manifest.plugins) {
       Lampa.Manifest.plugins.push({
         type: 'video',
         version: PLUGIN_VERSION,
-        name: PLUGIN_NAME,
-        description: 'UAKino, UASerials, Eneyida, UAFlix для Lampa',
+        name: PLUGIN_FULL_NAME,
+        description: 'UAKino, UASerials, Eneyida, UAFix для Lampa',
         component: 'exclusive_ua_gh'
       });
     }
+
+    addLeftMenuButton();
 
     Lampa.Listener.follow('full', function (e) {
       if (e.type !== 'complite' && e.type !== 'complete') return;
@@ -526,12 +531,13 @@
             '<circle cx="12" cy="12" r="10"></circle>' +
             '<polygon points="10 8 16 12 10 16 10 8" fill="currentColor"></polygon>' +
           '</svg>' +
-          '<span>∑xcLusi√e</span>' +
+          '<span>' + PLUGIN_NAME + '</span>' +
         '</div>'
       );
 
       btn.on('hover:enter', function () {
-        openMenu(movie);
+        var q = movie.title || movie.name || movie.original_title || movie.original_name || '';
+        openMenu(q);
       });
 
       container.append(btn);
