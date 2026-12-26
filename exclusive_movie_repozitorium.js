@@ -1,60 +1,21 @@
 (function () {
   'use strict';
 
-  var PLUGIN_NAME = '∑xcLusi√e';
-  var PLUGIN_FULL_NAME = '∑xcLusi√e — UAKino';
-  var PLUGIN_VERSION = '2.3.0';
+  var PLUGIN_NAME = '∑ Інфо';
+  var PLUGIN_FULL_NAME = '∑xcLusi√e — Де дивитись (GetShows)';
+  var PLUGIN_VERSION = '3.0.0';
 
-  // Впиши сюди свій Cloudflare Worker з CORS-заголовками, якщо в lampa.mx публічні проксі ріжуть UAKino:
+  // Якщо в lampa.mx публічні проксі ріжуть getshows.io, впиши свій Cloudflare Worker:
   // Наприклад: 'https://my-proxy.your-name.workers.dev/?url='
   var CUSTOM_WORKER = '';
-
-  var SOURCE = {
-    id: 'uakino',
-    title: 'UAKino',
-    origin: 'https://uakino.best',
-    searchPaths: [
-      '/ua/index.php?do=search&subaction=search&story={q}',
-      '/index.php?do=search&subaction=search&story={q}'
-    ],
-    linkRe: /\/(\d+)-[^"']+\.html$/i
-  };
 
   var PROXY_BUILDERS = [
     function (u) { return { url: 'https://corsproxy.io/?' + encodeURIComponent(u), json: false }; },
     function (u) { return { url: 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u), json: false }; },
-    function (u) { return { url: 'https://api.allorigins.win/get?url=' + encodeURIComponent(u), json: true }; },
-    function (u) { return { url: 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u), json: false }; }
+    function (u) { return { url: 'https://api.allorigins.win/get?url=' + encodeURIComponent(u), json: true }; }
   ];
 
-  function resolveUrl(url, baseUrl) {
-    if (!url) return '';
-    url = String(url).trim().replace(/&amp;/g, '&');
-    if (url.indexOf('//') === 0) return 'https:' + url;
-    if (/^https?:\/\//i.test(url)) return url;
-    try {
-      return new URL(url, baseUrl).toString();
-    } catch (e) {
-      return String(baseUrl || '').replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
-    }
-  }
-
-  function decodeEntities(str) {
-    return String(str || '')
-      .replace(/&quot;/g, '"')
-      .replace(/&#039;|&apos;/g, "'")
-      .replace(/&amp;/g, '&')
-      .replace(/&laquo;/g, '«')
-      .replace(/&raquo;/g, '»')
-      .replace(/&nbsp;/g, ' ');
-  }
-
-  function isBlocked(html) {
-    if (typeof html !== 'string' || html.length < 120) return true;
-    return /Just a moment|cf-browser-verification|Attention Required|ddos-guard|enable javascript/i.test(html);
-  }
-
-  function extractTextFromResponse(data, isJson) {
+  function extractText(data, isJson) {
     if (!data) return '';
     if (typeof data === 'string') {
       if (isJson) {
@@ -82,403 +43,155 @@
 
     function next(i) {
       if (i >= queue.length) {
-        onError('UAKino заблокував запит (додай CUSTOM_WORKER)');
+        onError('Не вдалося завантажити дані з GetShows (додай CUSTOM_WORKER)');
         return;
       }
 
       var step = queue[i];
+      var done = false;
       var net = new Lampa.Reguest();
       net.timeout(12000);
 
-      net.silent(
-        step.url,
-        function (data) {
-          var html = extractTextFromResponse(data, step.json);
-          if (!isBlocked(html)) {
-            onSuccess(html);
-          } else {
-            next(i + 1);
-          }
-        },
-        function () {
-          next(i + 1);
-        },
-        false,
-        { dataType: step.json ? 'json' : 'text' }
-      );
+      function ok(data) {
+        if (done) return;
+        var html = extractText(data, step.json);
+        if (html && html.length > 200 && !/Just a moment|cf-browser-verification/i.test(html)) {
+          done = true;
+          onSuccess(html);
+        } else {
+          fail();
+        }
+      }
+
+      function fail() {
+        if (done) return;
+        done = true;
+        next(i + 1);
+      }
+
+      net.silent(step.url, ok, fail, false, { dataType: step.json ? 'json' : 'text' });
     }
 
     next(0);
   }
 
-  function parseCards(html) {
-    var results = [];
+  function decodeHtml(str) {
+    return String(str || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&quot;/g, '"')
+      .replace(/&#039;|&apos;/g, "'")
+      .replace(/&amp;/g, '&')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function parseWatchInfo(html) {
+    var items = [];
     var seen = {};
-    var re = /<a\b[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-    var match;
 
-    while ((match = re.exec(html)) !== null) {
-      var href = resolveUrl(match[1], SOURCE.origin);
-      if (!href || seen[href]) continue;
+    // 1. Шукаємо згадки відомих стрімінгів і якостей у HTML
+    var knownServices = [
+      'SWEET.TV', 'MEGOGO', 'Netflix', 'Apple TV', 'Amazon Prime', 'Prime Video',
+      'Київстар ТБ', 'Kyivstar TV', 'Disney+', 'Max', 'HBO Max', 'Takflix',
+      'Volia TV', 'YouTube', 'Google Play', 'Rakuten TV', 'Hulu', 'Peacock'
+    ];
 
-      var path = '';
-      try {
-        path = new URL(href).pathname;
-      } catch (e) {
-        continue;
-      }
-
-      if (!SOURCE.linkRe.test(path)) continue;
-
-      var rawInner = match[2];
-      var hMatch = rawInner.match(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/i);
-      var title = decodeEntities((hMatch ? hMatch[1] : rawInner).replace(/<[^>]*>/g, ' '))
-        .replace(/\s+(онлайн|дивитис[ья]|смотреть)(\s.*)?$/i, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-      if (!title || title.length < 2 || /^(дивитис[ья]|детальніше|watch|play)$/i.test(title)) continue;
-
-      seen[href] = true;
-      results.push({ title: title, url: href });
-      if (results.length >= 25) break;
-    }
-
-    return results;
-  }
-
-  function decodePlayerjs(file) {
-    if (!/^#2/.test(file)) return null;
-    var s = file.slice(2).replace(/\\\//g, '/');
-
-    function isTrash(chunk) {
-      try {
-        return /^[a-z]{2,12}_[0-9a-f]{16,64}$/i.test(atob(chunk));
-      } catch (e) {
-        return false;
-      }
-    }
-
-    function removeOne() {
-      var runs = [];
-      var re = /\/\/([A-Za-z0-9+]+={0,2})/g;
-      var m;
-      while ((m = re.exec(s)) !== null) {
-        runs.push({ at: m.index, run: m[1] });
-        re.lastIndex = m.index + 1;
-      }
-      for (var i = 0; i < runs.length; i++) {
-        var r = runs[i];
-        if (/=$/.test(r.run) && isTrash(r.run)) {
-          s = s.slice(0, r.at) + s.slice(r.at + 2 + r.run.length);
-          return true;
-        }
-      }
-      for (var j = 0; j < runs.length; j++) {
-        var r2 = runs[j];
-        for (var len = r2.run.length - (r2.run.length % 4); len >= 8; len -= 4) {
-          if (isTrash(r2.run.slice(0, len))) {
-            s = s.slice(0, r2.at) + s.slice(r2.at + 2 + len);
-            return true;
-          }
-        }
-      }
-      return false;
-    }
-
-    for (var guard = 0; guard < 200 && removeOne(); guard++) {}
-    try {
-      var out = decodeURIComponent(escape(atob(s)));
-      return /^\s*(\[|https?:|\{)/.test(out) ? out : null;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function jsString(html, key) {
-    var re = new RegExp('[\\s,{]' + key + '\\s*:\\s*([\'"])((?:\\\\.|(?!\\1)[\\s\\S])*)\\1');
-    var m = html.match(re);
-    return m ? m[2].replace(/\\(.)/g, function (_, c) { return c === 'n' ? '\n' : c; }) : null;
-  }
-
-  function parseQualities(str) {
-    var out = {};
-    String(str || '').split(/,(?=\s*(?:\[|https?:|\/\/))/).forEach(function (part) {
-      var m = part.trim().match(/^\[([^\]]*)\](.+)$/);
-      if (m) {
-        out[m[1]] = resolveUrl(m[2].split(' or ')[0], 'https://ashdi.vip');
-      } else if (part.trim()) {
-        out.auto = resolveUrl(part.trim().split(' or ')[0], 'https://ashdi.vip');
-      }
-    });
-    return out;
-  }
-
-  function parseSubtitles(str) {
-    if (!str) return [];
-    return String(str)
-      .split(/,(?=\s*\[)/)
-      .map(function (part) {
-        var m = part.trim().match(/^\[([^\]]*)\](.+)$/);
-        return m
-          ? { label: m[1], url: resolveUrl(m[2].trim(), 'https://ashdi.vip') }
-          : { label: 'Субтитри', url: resolveUrl(part.trim(), 'https://ashdi.vip') };
-      })
-      .filter(function (s) { return /^https?:/.test(s.url); });
-  }
-
-  function flattenFolders(nodes, path, out) {
-    (nodes || []).forEach(function (n) {
-      if (Array.isArray(n.folder)) {
-        flattenFolders(n.folder, path.concat(n.title || ''), out);
-      } else if (n.file) {
-        out.push({
-          group: path.join(' · ') || 'Основне',
-          title: n.title || 'Відео',
-          file: n.file,
-          subtitle: n.subtitle || ''
+    knownServices.forEach(function (name) {
+      var re = new RegExp(name.replace(/[+.]/g, '\\$&'), 'i');
+      if (re.test(html) && !seen[name.toLowerCase()]) {
+        seen[name.toLowerCase()] = true;
+        items.push({
+          title: name,
+          subtitle: 'Доступно на платформі (перевір на GetShows)'
         });
       }
     });
-    return out;
-  }
 
-  function parsePlayerjs(html) {
-    var file = jsString(html, 'file');
-    if (!file) return null;
-    var subtitle = jsString(html, 'subtitle') || '';
-    var trimmed = file.trim();
-
-    if (trimmed[0] === '#') {
-      var decoded = decodePlayerjs(trimmed);
-      if (!decoded) return null;
-      trimmed = decoded.trim();
-    }
-
-    if (trimmed[0] === '[' && /^\[\s*\{/.test(trimmed)) {
-      try {
-        return { items: flattenFolders(JSON.parse(trimmed), [], []) };
-      } catch (e) {
-        return null;
-      }
-    }
-
-    return { items: [{ group: 'Фільм', title: 'Дивитись', file: trimmed, subtitle: subtitle }] };
-  }
-
-  function extractIframes(html) {
-    var found = [];
-    var re = /<iframe\b[^>]+(?:src|data-src)=["']([^"']+)["'][^>]*>/gi;
-    var m;
-    while ((m = re.exec(html)) !== null) {
-      var src = resolveUrl(m[1], SOURCE.origin);
-      if (/youtube|youtu\.be|trailer|\.(js|css|png|jpg)/i.test(src)) continue;
-      if (found.indexOf(src) < 0) found.push(src);
-    }
-    return found;
-  }
-
-  function buildPlayerObject(movieTitle, ep) {
-    var qualities = parseQualities(ep.file);
-    var keys = Object.keys(qualities);
-    if (!keys.length) return null;
-
-    var bestKey = keys.sort(function (a, b) {
-      return (parseInt(b, 10) || 0) - (parseInt(a, 10) || 0);
-    })[0];
-
-    var obj = {
-      title: movieTitle + (ep.title && ep.title !== 'Дивитись' ? ' — ' + ep.title : ''),
-      url: qualities[bestKey]
-    };
-
-    if (keys.length > 1) obj.quality = qualities;
-    var subs = parseSubtitles(ep.subtitle);
-    if (subs.length) obj.subtitles = subs;
-    return obj;
-  }
-
-  function playEntry(movieTitle, ep, allItems) {
-    var first = buildPlayerObject(movieTitle, ep);
-    if (!first) {
-      Lampa.Noty.show('Порожнє посилання на потік');
-      return;
-    }
-
-    var playlist = allItems
-      .map(function (item) { return buildPlayerObject(movieTitle, item); })
-      .filter(Boolean);
-
-    Lampa.Player.play(first);
-    if (playlist.length > 1) Lampa.Player.playlist(playlist);
-  }
-
-  function showEpisodesMenu(movieTitle, items) {
-    if (items.length === 1) {
-      playEntry(movieTitle, items[0], items);
-      return;
-    }
-
-    Lampa.Select.show({
-      title: 'Серії / Озвучка',
-      items: items.map(function (ep) {
-        return { title: ep.title, subtitle: ep.group, ep: ep };
-      }),
-      onSelect: function (picked) {
-        playEntry(movieTitle, picked.ep, items);
-      },
-      onBack: function () {
-        Lampa.Controller.toggle('full_start');
-      }
+    // 2. Шукаємо якості (4K, UHD, HDR, Full HD, 1080p, HD, SD)
+    var qualities = [];
+    ['4K', 'UHD', 'HDR', 'Dolby Vision', 'Full HD', '1080p', 'HD', 'SD'].forEach(function (q) {
+      var qRe = new RegExp('\\b' + q.replace(/\s+/g, '\\s+') + '\\b', 'i');
+      if (qRe.test(html)) qualities.push(q);
     });
-  }
 
-  function loadIframePlayer(title, iframeUrl) {
-    Lampa.Noty.show('Розбір плеєра UAKino...');
-    requestGet(
-      iframeUrl,
-      function (html) {
-        var parsed = parsePlayerjs(html);
-        if (!parsed || !parsed.items.length) {
-          Lampa.Noty.show('Не вдалося знайти відео в плеєрі');
-          return;
-        }
-        showEpisodesMenu(title, parsed.items);
-      },
-      function (err) {
-        Lampa.Noty.show('Плеєр: ' + err);
-      }
-    );
-  }
-
-  function openMoviePage(movieTitle, item) {
-    Lampa.Noty.show('Завантаження картки UAKino...');
-    requestGet(
-      item.url,
-      function (html) {
-        var inline = parsePlayerjs(html);
-        if (inline && inline.items.length) {
-          showEpisodesMenu(item.title || movieTitle, inline.items);
-          return;
-        }
-
-        var iframes = extractIframes(html);
-        if (!iframes.length) {
-          Lampa.Noty.show('Плеєри на сторінці не знайдено');
-          return;
-        }
-
-        if (iframes.length === 1) {
-          loadIframePlayer(item.title || movieTitle, iframes[0]);
-          return;
-        }
-
-        Lampa.Select.show({
-          title: 'Вибір плеєра — UAKino',
-          items: iframes.map(function (src, i) {
-            var host = 'Плеєр #' + (i + 1);
-            try { host = new URL(src).hostname; } catch (e) {}
-            return { title: host, subtitle: src, src: src };
-          }),
-          onSelect: function (picked) {
-            loadIframePlayer(item.title || movieTitle, picked.src);
-          },
-          onBack: function () {
-            Lampa.Controller.toggle('full_start');
-          }
-        });
-      },
-      function (err) {
-        Lampa.Noty.show('Картка: ' + err);
-      }
-    );
-  }
-
-  function searchUakino(movieTitle, query, pathIdx) {
-    pathIdx = pathIdx || 0;
-    if (pathIdx >= SOURCE.searchPaths.length) {
-      Lampa.Noty.show('UAKino: не вдалося завантажити пошук');
-      return;
-    }
-
-    var url = SOURCE.origin + SOURCE.searchPaths[pathIdx].replace('{q}', encodeURIComponent(query));
-    if (pathIdx === 0) Lampa.Noty.show('Пошук у UAKino...');
-
-    requestGet(
-      url,
-      function (html) {
-        var items = parseCards(html);
-        if (!items.length && pathIdx + 1 < SOURCE.searchPaths.length) {
-          searchUakino(movieTitle, query, pathIdx + 1);
-          return;
-        }
-        if (!items.length) {
-          Lampa.Noty.show('UAKino: нічого не знайдено');
-          return;
-        }
-
-        Lampa.Select.show({
-          title: 'UAKino — ' + query,
-          items: items.map(function (i) {
-            return { title: i.title, subtitle: i.url, item: i };
-          }),
-          onSelect: function (picked) {
-            openMoviePage(movieTitle, picked.item);
-          },
-          onBack: function () {
-            Lampa.Controller.toggle('full_start');
-          }
-        });
-      },
-      function () {
-        searchUakino(movieTitle, query, pathIdx + 1);
-      }
-    );
-  }
-
-  function openSearchPrompt(initialQuery) {
-    if (initialQuery) {
-      searchUakino(initialQuery, initialQuery, 0);
-      return;
-    }
-
-    Lampa.Input.edit(
-      { title: 'Пошук у UAKino', value: '', free: true, nosave: true },
-      function (val) {
-        var q = (val || '').trim();
-        if (q) searchUakino(q, q, 0);
-      }
-    );
-  }
-
-  function addLeftMenuButton() {
-    if (!window.Lampa || !Lampa.Menu) return;
-    try {
-      Lampa.Menu.add({
-        title: PLUGIN_NAME,
-        component: 'exclusive_ua_gh',
-        onSelect: function () {
-          openSearchPrompt('');
-        }
+    if (qualities.length) {
+      items.unshift({
+        title: 'Якість відео: ' + qualities.join(' • '),
+        subtitle: 'Знайдені формати на сторінці'
       });
-    } catch (e) {}
+    }
+
+    // 3. Якщо сторінка має <title>, додаємо для орієнтиру
+    var titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    var pageTitle = titleMatch ? decodeHtml(titleMatch[1]) : '';
+
+    return { pageTitle: pageTitle, items: items };
+  }
+
+  function openInfoModal(movie) {
+    if (!movie || !movie.id) {
+      Lampa.Noty.show('Не знайдено TMDB ID для цього фільму');
+      return;
+    }
+
+    var isTv = movie.name || movie.first_air_date || movie.type === 'tv';
+    var watchUrl = 'https://getshows.io/' + (isTv ? 'tv' : 'films') + '/' + movie.id + '/watch';
+    var movieTitle = movie.title || movie.name || movie.original_title || 'Фільм';
+
+    Lampa.Noty.show('Завантаження інфо з GetShows...');
+
+    requestGet(
+      watchUrl,
+      function (html) {
+        var parsed = parseWatchInfo(html);
+        var list = parsed.items.slice();
+
+        if (!list.length) {
+          list.push({
+            title: 'Платформи не знайдено автоматично',
+            subtitle: 'Можна відкрити сторінку напряму'
+          });
+        }
+
+        list.push({
+          title: 'Відкрити сторінку на GetShows',
+          subtitle: watchUrl,
+          openUrl: watchUrl
+        });
+
+        Lampa.Select.show({
+          title: '∑ ' + movieTitle + ' — Де дивитись',
+          items: list,
+          onSelect: function (picked) {
+            if (picked.openUrl) {
+              window.open(picked.openUrl, '_blank');
+            }
+          },
+          onBack: function () {
+            Lampa.Controller.toggle('full_start');
+          }
+        });
+      },
+      function (err) {
+        Lampa.Noty.show(err);
+      }
+    );
   }
 
   function startPlugin() {
-    if (window.exclusive_ua_gh_ready) return;
-    window.exclusive_ua_gh_ready = true;
+    if (window.exclusive_info_ready) return;
+    window.exclusive_info_ready = true;
 
     if (Lampa.Manifest && Lampa.Manifest.plugins) {
       Lampa.Manifest.plugins.push({
-        type: 'video',
+        type: 'other',
         version: PLUGIN_VERSION,
         name: PLUGIN_FULL_NAME,
-        description: 'UAKino для Lampa',
-        component: 'exclusive_ua_gh'
+        description: 'Показує якості відео та стрімінги (Sweet.TV, Megogo, Netflix та ін.)',
+        component: 'exclusive_info'
       });
     }
-
-    addLeftMenuButton();
 
     Lampa.Listener.follow('full', function (e) {
       if (e.type !== 'complite' && e.type !== 'complete') return;
@@ -487,21 +200,21 @@
 
       var render = e.object.activity.render();
       var container = render.find('.full-start-new__buttons, .full-start__buttons');
-      if (!container.length || container.find('.button--exclusive-ua-gh').length) return;
+      if (!container.length || container.find('.button--exclusive-info').length) return;
 
+      // Кнопка з логотипом ∑ (перша літера твого ніку)
       var btn = $(
-        '<div class="full-start__button selector button--exclusive-ua-gh">' +
+        '<div class="full-start__button selector button--exclusive-info">' +
           '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
-            '<circle cx="12" cy="12" r="10"></circle>' +
-            '<polygon points="10 8 16 12 10 16 10 8" fill="currentColor"></polygon>' +
+            '<rect x="2" y="2" width="20" height="20" rx="5"></rect>' +
+            '<text x="12" y="16.5" text-anchor="middle" font-size="13" font-weight="bold" fill="currentColor" stroke="none">∑</text>' +
           '</svg>' +
           '<span>' + PLUGIN_NAME + '</span>' +
         '</div>'
       );
 
       btn.on('hover:enter', function () {
-        var q = movie.title || movie.name || movie.original_title || movie.original_name || '';
-        openSearchPrompt(q);
+        openInfoModal(movie);
       });
 
       container.append(btn);
@@ -510,7 +223,7 @@
 
   if (window.appready) {
     startPlugin();
-  } else {
+  } else if (window.Lampa && Lampa.Listener) {
     Lampa.Listener.follow('app', function (e) {
       if (e.type === 'ready') startPlugin();
     });
